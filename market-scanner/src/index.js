@@ -1,3 +1,4 @@
+import { guardedUpdate, guardedRead } from "./history-guard.js";
 import { SCANNER_READ_PATHS, handleScannerRead } from "./scanner-read.js";
 import { exportCompletedSnapshot } from "./static-snapshot.js";
 
@@ -16,7 +17,7 @@ const TARGET_HISTORY_DAYS = 60;
 export default {
   async fetch(request, env) {
     if (SCANNER_READ_PATHS.has(new URL(request.url).pathname)) {
-      return handleScannerRead(request, env, handleV2ScannerLatest, ["TWSE"]);
+      return handleScannerRead(request, env, readChecked, ["TWSE"]);
     }
     if (request.method === "OPTIONS") {
       return new Response(null, { headers: CORS });
@@ -120,11 +121,17 @@ export default {
       return;
     }
 
-    const result = await updateOneDate(env, taipeiToday());
+    const result = env.TWSE_HISTORY_GUARD === "true"
+      ? await guardedUpdate(env,taipeiToday(),{
+          fetchDay: (day,codes) => fetchTwse(day,codes,true),
+          restrictions: () => fetchRestrictedCodes(true),
+          rebuild: rebuildScannerForDate, read: handleV2ScannerLatest
+        })
+      : await updateOneDate(env, taipeiToday());
     console.log(JSON.stringify({ event: "daily_update", ...result }));
     if (result.ok && result.scanner_rows > 0 && env.STATIC_SNAPSHOT_EXPORT_ENABLED === "true") {
       const publishing = exportCompletedSnapshot(env, () => handleScannerRead(
-        new Request("https://snapshot.internal/api/v2/scanner/latest"), env, handleV2ScannerLatest, ["TWSE"]
+        new Request("https://snapshot.internal/api/v2/scanner/latest"), env, readChecked, ["TWSE"]
       )).catch(() => console.warn(JSON.stringify({ event: "STATIC_SNAPSHOT_EXPORT_FAILED" })));
       if (ctx?.waitUntil) ctx.waitUntil(publishing);
       else await publishing;
@@ -348,13 +355,14 @@ function pickMarketTable(payload) {
   }) || null;
 }
 
-async function fetchTwse(date, restrictedCodes = new Set()) {
+async function fetchTwse(date, restrictedCodes = new Set(), strict = false) {
   const url =
     "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX" +
     "?date=" + encodeURIComponent(toTwseDate(date)) +
     "&type=ALLBUT0999&response=json";
 
   const res = await fetch(url, {
+    ...(strict ? { signal: AbortSignal.timeout(12000) } : {}),
     headers: {
       "Accept": "application/json",
       "User-Agent": "taiwan-market-scanner/1.0"
@@ -363,6 +371,7 @@ async function fetchTwse(date, restrictedCodes = new Set()) {
   if (!res.ok) throw new Error("TWSE HTTP " + res.status);
 
   const body = await res.json();
+  if (strict && body.date !== toTwseDate(date)) throw Error("TWSE_DATE_MISMATCH");
   if (body.stat !== "OK") return { prices: [], index: null };
 
   const table = pickMarketTable(body);
@@ -439,10 +448,17 @@ async function fetchJsonOrEmpty(url) {
   }
 }
 
-async function fetchRestrictedCodes() {
+async function fetchRestrictedCodes(strict = false) {
+  const source = strict ? async url => {
+    const res = await fetch(url, { signal: AbortSignal.timeout(10000), headers: { Accept: "application/json" } });
+    if (!res.ok) throw Error("TWSE HTTP " + res.status);
+    const records = await res.json();
+    if (!Array.isArray(records) || records.some(r => !r?.Code)) throw Error("TWSE_RESTRICTIONS_INVALID");
+    return records;
+  } : fetchJsonOrEmpty;
   const [twseAltered, twseDisposal] = await Promise.all([
-    fetchJsonOrEmpty("https://openapi.twse.com.tw/v1/exchangeReport/TWT85U"),
-    fetchJsonOrEmpty("https://openapi.twse.com.tw/v1/announcement/punish")
+    source("https://openapi.twse.com.tw/v1/exchangeReport/TWT85U"),
+    source("https://openapi.twse.com.tw/v1/announcement/punish")
   ]);
 
   const twse = new Set();
@@ -1104,6 +1120,8 @@ async function handleScan(url, env) {
     data: result.results || []
   });
 }
+
+function readChecked(env) { return guardedRead(env, handleV2ScannerLatest); }
 
 async function handleV2ScannerLatest(env) {
   try {

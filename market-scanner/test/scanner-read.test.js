@@ -39,7 +39,7 @@ test("calendar handles pre/post 17:00, weekends, holidays and extraordinary clos
   assert.equal(expectedTradeDate(new Date("2026-10-26T10:00:00Z")), "2026-10-22");
   assert.equal(expectedTradeDate(new Date("2026-10-23T10:00:00Z")), "2026-10-22");
   assert.equal(expectedTradeDate(new Date("2026-02-23T00:00:00Z")), "2026-02-11");
-  assert.equal(expectedTradeDate(new Date("2027-01-04T10:00:00Z")), null);
+  assert.equal(expectedTradeDate(new Date("2028-01-04T10:00:00Z")), null);
 });
 test("fresh TWSE remains available while TPEX is stale", async () => {
   const result = await snapshotMetadata(fixture());
@@ -71,7 +71,7 @@ for (const [name, change] of [
   assert.equal(response.status, 409); assert.deepEqual((await response.json()).candidates, []);
 });
 test("uncovered calendar fails closed", async () => {
-  const result = await snapshotMetadata(fixture(), new Date("2027-01-04T10:00:00Z"));
+  const result = await snapshotMetadata(fixture(), new Date("2028-01-04T10:00:00Z"));
   assert.equal(result.expected_trade_date, null); assert.equal(result.markets.TWSE.fresh, false);
   assert.ok(result.warnings.includes("EXPECTED_TRADE_DATE_UNVERIFIED"));
 });

@@ -1,5 +1,5 @@
 // Downstream publishing only. No D1 writes, Scanner formulas or read API changes.
-import { COMPACT_FIELDS, snapshotHash } from "./scanner-read.js";
+import { COMPACT_FIELDS, snapshotHash, usableCandidate } from "./scanner-read.js";
 import { expectedTradeDate } from "./trading-calendar.js";
 
 const HASH = /^sha256:[a-f0-9]{64}$/;
@@ -16,13 +16,16 @@ export function validateStaticSnapshot(manifest, summary, compact, now = new Dat
   for (const body of [manifest, summary, compact]) {
     if (!expected || body.scan_date !== expected || body.expected_trade_date !== expected)
       warnings.push("SNAPSHOT_NOT_CURRENT");
+    if (body.history_complete === false || body.warnings?.includes("TWSE_RUN_UNVERIFIED") ||
+        (body.history_complete === true && (body.market_data_complete !== true || body.fresh !== true ||
+          body.pool_complete !== true || body.dates_consistent !== true))) warnings.push("TWSE_DATA_UNVERIFIED");
     const market = body.markets?.TWSE;
     if (!market || market.latest_price_date !== expected || market.fresh !== true ||
         market.dates_consistent !== true || market.integrity_verified !== true)
       warnings.push("TWSE_DATA_UNVERIFIED");
   }
   const count = manifest.markets?.TWSE?.candidate_count;
-  if (!Number.isInteger(count) || count <= 0 || summary.markets?.TWSE?.candidate_count !== count ||
+  if (!Number.isInteger(count) || count < 0 || summary.markets?.TWSE?.candidate_count !== count ||
       compact.candidate_count !== count || compact.returned_count !== count ||
       compact.markets?.TWSE?.candidate_count !== count || compact.candidates?.length !== count ||
       compact.market !== "TWSE" || compact.compact !== true ||
@@ -31,7 +34,7 @@ export function validateStaticSnapshot(manifest, summary, compact, now = new Dat
   if (compact.fresh !== true) warnings.push("TWSE_DATA_UNVERIFIED");
   const rows = compact.candidates || [];
   if (new Set(rows.map(row => row.stock_id)).size !== rows.length || rows.some(row =>
-    row.market !== "TWSE" || row.scan_date !== manifest.scan_date ||
+    !usableCandidate(row) || row.market !== "TWSE" || row.scan_date !== manifest.scan_date ||
     !["BULLISH_ALIGNMENT", "STRENGTHENING", "BREAKOUT_CANDIDATE"].includes(row.scanner_status) ||
     COMPACT_FIELDS.some(field => !Object.hasOwn(row, field)))) warnings.push("CANDIDATE_FIELDS_INVALID");
   return { ok: warnings.length === 0, warnings: [...new Set(warnings)] };
@@ -57,7 +60,12 @@ export async function buildStaticSnapshot(full, { allowStale = false } = {}) {
   const safeHash = full.snapshot_hash.slice(7);
   const immutable = "v2/snapshots/" + safeHash + "/";
   const manifest = {
-    schema_version: 1, scan_date: full.scan_date, expected_trade_date: full.expected_trade_date,
+    schema_version: 1, scan_date: full.scan_date,
+    ...(full.history_complete != null ? { history_complete: full.history_complete, expected_trading_days: full.expected_trading_days,
+    actual_trading_days: full.actual_trading_days, missing_trade_dates: full.missing_trade_dates,
+    invalid_trade_dates: full.invalid_trade_dates, index_history_complete: full.index_history_complete,
+    scan_completed_at: full.scan_completed_at, scan_run_id: full.scan_run_id,
+    scan_completion_verified: full.quality?.scan_completion_verified } : {}), expected_trade_date: full.expected_trade_date,
     response_id: full.response_id, response_generated_at: full.response_generated_at,
     snapshot_hash: full.snapshot_hash, snapshot_hash_version: full.snapshot_hash_version,
     candidate_count: full.candidate_count, pool_complete: full.pool_complete,
@@ -168,7 +176,10 @@ export async function exportCompletedSnapshot(env, loadFullSnapshot, options = {
   try {
     const response = await loadFullSnapshot();
     if (!response.ok) throw new Error("PRIMARY_UNAVAILABLE");
-    bundle = await buildStaticSnapshot(await response.json());
+    const full = await response.json();
+    if (env.TWSE_HISTORY_GUARD === "true" && (!full.history_complete || !full.quality?.scan_completion_verified ||
+        !full.scan_run_id || !full.scan_completed_at || full.warnings?.length)) throw Error("TWSE_DATA_UNVERIFIED");
+    bundle = await buildStaticSnapshot(full);
   } catch (error) {
     // Only known, non-sensitive validation codes are permitted in logs.
     const safeCodes = new Set([

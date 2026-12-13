@@ -5,6 +5,7 @@
   "compatibility_date": "2026-09-29",
   "workers_dev": true,
   "vars": {
+    "TWSE_HISTORY_GUARD": "true",
     "STATIC_SNAPSHOT_EXPORT_ENABLED": "true",
     "SNAPSHOT_GITHUB_REPOSITORY": "Tedclub/my-tool-v1",
     "SNAPSHOT_GITHUB_BRANCH": "v2-snapshots",

@@ -32,6 +32,12 @@ export async function snapshotHash(base) {
   return "sha256:" + [...new Uint8Array(digest)].map(n => n.toString(16).padStart(2, "0")).join("");
 }
 
+export function usableCandidate(r) {
+  return [r.close,r.ma5,r.ma20,r.prior_20d_high,r.r5,r.risk_percent].every(v => Number.isFinite(v) && v > 0) &&
+    [r.volume,r.volume_ratio,r.rs_rank].every(v => Number.isFinite(v) && v >= 0) && r.rs_rank <= 100 &&
+    [r.rs_excess_20_percent,r.ma5_slope,r.ma20_slope,r.ma20_deviation_percent,r.distance_to_20d_high_percent].every(Number.isFinite);
+}
+
 export async function snapshotMetadata(base, now = new Date(), activeMarkets = MARKETS) {
   const expected = expectedTradeDate(now);
   const candidates = base.candidates || [];
@@ -47,10 +53,12 @@ export async function snapshotMetadata(base, now = new Date(), activeMarkets = M
     const dateConsistent = Boolean(base.scan_date && date === base.scan_date &&
       rows.every(row => row.scan_date === base.scan_date && row.trade_date === base.scan_date));
     const candidateFieldsValid = rows.every(row =>
-      row.volume != null && row.ma5 != null && row.ma20 != null && row.volume_ratio != null &&
+      usableCandidate(row) &&
       row.rs_excess_20_percent != null && row.rs_rank != null && row.eligible === 1 && row.trend_stage !== "NONE"
     ) && new Set(rows.map(row => row.stock_id)).size === rows.length;
     const integrity = Boolean(checks &&
+      base.history_complete !== false && !warnings.includes("TWSE_RUN_UNVERIFIED") &&
+      (activeMarkets.length !== 1 || (base.market_data_complete === true && base.truncated === false && base.pool_complete === true)) &&
       Number.isInteger(checks.price_rows) && checks.price_rows > 0 &&
       checks.recorded_price_rows === checks.price_rows &&
       checks.adjusted_presence_recorded === 1 && checks.index_presence_recorded === 1 && checks.index_rows === 1 &&
